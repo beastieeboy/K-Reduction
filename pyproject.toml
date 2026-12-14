@@ -1,0 +1,16 @@
+[project]
+name = "kolektyw-reduction"
+version = "0.1.0"
+description = "Black-box rekonstrukcja procesora dynamiki i null test próbka po próbce"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "soundfile>=0.12", "numba>=0.58"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+reference = ["pedalboard>=0.9"]
+
+[tool.setuptools]
+packages = ["nulltest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
