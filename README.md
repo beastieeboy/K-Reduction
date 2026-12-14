@@ -1,4 +1,4 @@
-# kolektyw-reduction
+# K-Reduction
 
 Niezależna implementacja procesora dynamiki (obwiednia attack/hold/release, gain computer,
 filtr sidechain) odtwarzana **metodą black-box**: tylko pomiary sygnałami testowymi na

@@ -1,5 +1,5 @@
 [project]
-name = "kolektyw-reduction"
+name = "k-reduction"
 version = "0.1.0"
 description = "Black-box rekonstrukcja procesora dynamiki i null test próbka po próbce"
 requires-python = ">=3.10"
