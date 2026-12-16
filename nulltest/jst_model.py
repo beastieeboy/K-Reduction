@@ -51,6 +51,8 @@ class JSTParams:
     shelf: str = "blt"
     shelf_fc: float = 300.0
     sc_db: float = -6.0
+    sc_pole: float = 0.97812597
+    sc_zero: float = 0.98901886
     sc_kind: str = "lp"           # zidentyfikowane: sc = x - 0.5*LP1(x), LP1 jednobiegunowy ~170 Hz (zero/biegun = 1/2)
     # body: współczynniki zidentyfikowane wprost (preset domyślny body -3,5; regresja na szumie białym, reszta -99 dB).
     # Używane, gdy body_db == body_coef_at; poza tym forma "shelf"/"shelf_fc".
@@ -59,6 +61,7 @@ class JSTParams:
     body_b1: float = -0.95873091
     body_a1: float = -0.95048297
     use_body_coef: bool = False
+    body_bq: tuple = ()             # biquad body (b0,b1,b2,a1,a2) zidentyfikowany przy body -3,5 (reszta -144 dB)
     rel_mode: int = 1
     f32_det: bool = False          # arytmetyka detektora w float32
     det_mode: int = 1              # 1: env z hold; 2: peak-hold P + wygładzenie
@@ -125,7 +128,7 @@ def _sat(y, kind, c, n):
 
 @njit(cache=True)
 def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rmax, tu, R, k, knee,
-         b0, b1, a1, satk, sat_c, sat_n, m, s0, s1, sa1, hold_tol, sat2_c, sat2_n, cap_w, rel_mode, body_post, det_mode, f32):
+         b0, b1, a1, satk, sat_c, sat_n, m, s0, s1, sa1, hold_tol, sat2_c, sat2_n, cap_w, rel_mode, body_post, det_mode, f32, bq):
     """ptr[c] = [head, tail, licznik_probek]; dqv/dqi: monotoniczna kolejka (sliding max z hold_n+1 próbek)."""
     n, ch = x.shape
     N = dqv.shape[1]
@@ -196,9 +199,17 @@ def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rma
             xs = x[i, c]
             gl = 10.0 ** (g / 20.0)
             xin = xs * gl if body_post else xs
-            ys = b0 * xin + b1 * st[4 + 2 * c] - a1 * st[5 + 2 * c]
-            st[4 + 2 * c] = xin
-            st[5 + 2 * c] = ys
+            if bq[0] != 0.0:
+                o = 16 + 4 * c   # x1, x2, y1, y2
+                ys = bq[0] * xin + bq[1] * st[o] + bq[2] * st[o + 1] - bq[3] * st[o + 2] - bq[4] * st[o + 3]
+                st[o + 1] = st[o]
+                st[o] = xin
+                st[o + 3] = st[o + 2]
+                st[o + 2] = ys
+            else:
+                ys = b0 * xin + b1 * st[4 + 2 * c] - a1 * st[5 + 2 * c]
+                st[4 + 2 * c] = xin
+                st[5 + 2 * c] = ys
             y = _sat(ys if body_post else ys * gl, satk, sat_c, sat_n)
             if sat2_n > 0.0:
                 y = _sat(y, 2, sat2_c, sat2_n)
@@ -215,7 +226,7 @@ class JSTModel:
         self.reset()
 
     def reset(self):
-        self.st = np.zeros(16)
+        self.st = np.zeros(24)
         N = int(round(self.p.hold_ms * 1e-3 * self.p.fs)) + 2
         self.dqv = np.zeros((2, N))
         self.dqi = np.zeros((2, N), dtype=np.int64)
@@ -235,11 +246,14 @@ class JSTModel:
             shelf = np.array([p.body_b0, p.body_b1, p.body_a1])
         else:
             shelf = _shelf_coefs(p.shelf, p.shelf_fc, 10.0 ** (p.body_db / 20.0), p.fs)
-        scs = _shelf_coefs(p.sc_kind, p.sc_fc, 10.0 ** (p.sc_db / 20.0), p.fs)
+        if p.sc_kind == "zp":
+            scs = np.array([1.0, -p.sc_zero, -p.sc_pole])   # sc = (1 - z q^-1)/(1 - p q^-1), wzmocnienie HF ~1
+        else:
+            scs = _shelf_coefs(p.sc_kind, p.sc_fc, 10.0 ** (p.sc_db / 20.0), p.fs)
         args = (LINKS[p.link], _coef(p.attack_ms, p.fs), _coef(p.release_ms, p.fs),
                 float(p.hold_samples if p.hold_samples >= 0 else round(p.hold_ms * 1e-3 * p.fs)), p.gain_db, p.rmax_db, p.tu_db, R, k,
                 p.knee_db, shelf[0], shelf[1], shelf[2], SATS[p.sat], p.sat_c, p.sat_n,
-                p.mix / 100.0, scs[0], scs[1], scs[2], 10.0 ** (-p.hold_tol_db / 20.0), p.sat2_c, p.sat2_n, p.cap_w, p.rel_mode, p.body_post, p.det_mode, p.f32_det)
+                p.mix / 100.0, scs[0], scs[1], scs[2], 10.0 ** (-p.hold_tol_db / 20.0), p.sat2_c, p.sat2_n, p.cap_w, p.rel_mode, p.body_post, p.det_mode, p.f32_det, np.array(p.body_bq if (p.use_body_coef and len(p.body_bq) == 5 and abs(p.body_db - p.body_coef_at) < 1e-9) else [0.0] * 5, dtype=np.float64))
         out = np.empty_like(x)
         gr = np.empty_like(x)
         bs = block_size if block_size > 0 else x.shape[0]

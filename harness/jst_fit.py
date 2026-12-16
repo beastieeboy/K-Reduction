@@ -47,7 +47,7 @@ def run(base, names, items, bounds, stride=8, nfev=150):
 
 BOUNDS = {"rmax_db": (20, 40), "tu_db": (-6, 6), "r_per_pct": (0.1, 3), "k_const": (0.5, 2), "knee_db": (0.1, 30), "cap_w": (0.1, 15),
           "attack_ms": (0.01, 5), "hold_ms": (0, 40), "release_ms": (1, 300), "shelf_fc": (50, 2000),
-          "sat_c": (0.3, 3), "sat_n": (0.5, 12), "sc_db": (-30, 0), "sc_fc": (10, 2000), "sat2_c": (0.8, 1.5), "sat2_n": (2, 60)}
+          "sat_c": (0.3, 3), "sat_n": (0.5, 12), "sc_db": (-30, 0), "sc_fc": (10, 2000), "sat2_c": (0.8, 1.5), "sat2_n": (2, 60), "sc_pole": (0.95, 0.9999), "sc_zero": (0.95, 0.9999)}
 STATIC = [f.stem for f in FX.glob("03b_static_*.wav")] + [f.stem for f in FX.glob("03_sine_*.wav")]
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+import os
 """Dopasowanie wyłącznie pod preset domyślny (gain 27, body -3.5, slay 100, mix 100).
 Holdout (ślepa walidacja): 05_pink, 04_multitone, 08_stereo_uncorrelated, 03_sine_100Hz_-12dB, 06_level_steps."""
 import json, sys, time
@@ -39,12 +40,11 @@ if __name__ == "__main__":
     p = JSTParams.from_dict(start).with_(gain_db=27.0, body_db=-3.5, slay=100.0, mix=100.0)
     for k, v in json.loads(sys.argv[2] if len(sys.argv) > 2 else "{}").items():
         p = p.with_(**{k: v})
-    names = ["rmax_db", "tu_db", "k_const", "knee_db", "cap_w", "r_per_pct", "attack_ms", "release_ms", "shelf_fc",
-             "sc_db", "sc_fc", "sat_c"]
+    names = (os.environ.get("FREE") or "rmax_db,tu_db,attack_ms,release_ms,sc_db,sc_fc,sat_c").split(",")
     best = None
     tag = sys.argv[4] if len(sys.argv) > 4 else "x"
     for h in [float(v) for v in (sys.argv[5].split(",") if len(sys.argv) > 5 else ["12.0"])]:
-        for link in ["max"]:
+        for link in (os.environ.get("LINK") or "independent").split(","):
             q = fit(p.with_(hold_ms=h, link=link), names, TRAIN, stride=8, nfev=int(sys.argv[3]) if len(sys.argv) > 3 else 80)
             r = resid([], [], q, TRAIN, 8); e = 20*np.log10(np.sqrt(np.mean(r**2)))
             print(f" hold {h} link {link}: {e:.2f} dB", flush=True)
