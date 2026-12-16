@@ -1,7 +1,8 @@
 """Model black-box JST GainReduction 2.0.14 (etap 3). Struktura z pomiarów etapu 2b + diagnostyk etapu 3.
 
 Tor (float64, próbka po próbce, kolejność do przeniesienia 1:1 do C++):
-  1. detektor szczytowy: sidechain = półka basowa 1. rzędu (sc_db przy DC, sc_fc; niezależna od body),
+  1. detektor szczytowy: sidechain sc = x + (g-1)*LP1(x), g = 10^(sc_db/20) ≈ 0,5, LP1 jednobiegunowy sc_fc ≈ 170 Hz
+     (zidentyfikowane z próbek ataku: zero 84,8 Hz / biegun 170,0 Hz; niezależne od body),
      a = |sc(x)| (link stereo: max / mean / independent)
   2. obwiednia: gdy |sc| > env -> atak jednobiegunowy w stronę |sc| i restart licznika hold (hold_n próbek);
      w przeciwnym razie hold, a po nim release env *= a_rel (stała prędkość w dB)
@@ -9,7 +10,8 @@ Tor (float64, próbka po próbce, kolejność do przeniesienia 1:1 do C++):
        U = softcap_{cap_w}( softmin_{knee_db}( R, k_const * (tu_db - L) ), rmax_db ),  R = r_per_pct * slay (slay=0 -> U=0)
        softmin_w(a, b) = a - w * ln(1 + e^((a-b)/w))   (upward: ciche sygnały podbijane o R, głośne prawie 1:1 -> limiter)
   4. tor audio: półka basowa 1. rzędu (DC = body_db, HF = 0 dB, symetryczna wokół shelf_fc) -> * 10^(g/20)
-  5. symetryczny miękki saturator  y = c * f(y / c)   (f: tanh / alg / atan / cubic), potem drugi stopień alg (sat2) ~ miękki clip przy 0 dBFS
+  5. saturator wymierny (zmierzony do u = 8): y = u / (1 + (u/c)^2), c ≈ 2: szczyt 1,0 przy u = 2, powyżej zawija w dół
+     (impuls 0 dBFS -> u ≈ 6 -> 0,593). Warianty tanh/alg zostawione do porównań.
   6. mix liniowy z suchym wejściem: out = m * y + (1 - m) * x ;  module_on=False lub mix=0 -> dokładny bypass
 Wartości domyślne poniżej to wynik dopasowania (etap3_null.md), nie dane producenta.
 """
@@ -22,7 +24,7 @@ import numpy as np
 from numba import njit
 
 LINKS = {"independent": 0, "max": 1, "mean": 2}
-SATS = {"none": 0, "tanh": 1, "alg": 2, "atan": 3, "cubic": 4}
+SATS = {"none": 0, "tanh": 1, "alg": 2, "atan": 3, "cubic": 4, "rat": 5}
 SHELVES = {"lp": 0, "blt": 1, "sym": 2}
 
 
@@ -49,6 +51,19 @@ class JSTParams:
     shelf: str = "blt"
     shelf_fc: float = 300.0
     sc_db: float = -6.0
+    sc_kind: str = "lp"           # zidentyfikowane: sc = x - 0.5*LP1(x), LP1 jednobiegunowy ~170 Hz (zero/biegun = 1/2)
+    # body: współczynniki zidentyfikowane wprost (preset domyślny body -3,5; regresja na szumie białym, reszta -99 dB).
+    # Używane, gdy body_db == body_coef_at; poza tym forma "shelf"/"shelf_fc".
+    body_coef_at: float = -3.5
+    body_b0: float = 0.99175358
+    body_b1: float = -0.95873091
+    body_a1: float = -0.95048297
+    use_body_coef: bool = False
+    rel_mode: int = 1
+    f32_det: bool = False          # arytmetyka detektora w float32
+    det_mode: int = 1              # 1: env z hold; 2: peak-hold P + wygładzenie
+    body_post: bool = False        # True: body po wzmocnieniu GR (x*g -> body -> sat)
+    hold_samples: int = -1         # >= 0: hold w próbkach (nadpisuje hold_ms)
     hold_tol_db: float = 1e-6      # restart hold, gdy |sc| >= env - hold_tol_db
     sc_fc: float = 150.0
     sat: str = "alg"
@@ -83,6 +98,11 @@ def _shelf_coefs(kind: str, fc: float, g: float, fs: float):
     return np.array([(1.0 + g * w) / a0, (g * w - 1.0) / a0, (w - 1.0) / a0])
 
 
+@njit
+def _r32(v, f32):
+    return float(np.float32(v)) if f32 else v
+
+
 @njit(cache=True)
 def _sat(y, kind, c, n):
     u = y / c
@@ -92,6 +112,8 @@ def _sat(y, kind, c, n):
         return c * u / (1.0 + abs(u) ** n) ** (1.0 / n)
     if kind == 3:
         return c * (2.0 / math.pi) * math.atan(0.5 * math.pi * u)
+    if kind == 5:  # zmierzone: y = u / (1 + (u/c)^2), c = 2 -> max 1,0 przy u = 2, potem zawija w dół
+        return y / (1.0 + (y / c) * (y / c))
     if kind == 4:
         if u > 1.0:
             return c * 2.0 / 3.0
@@ -103,7 +125,7 @@ def _sat(y, kind, c, n):
 
 @njit(cache=True)
 def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rmax, tu, R, k, knee,
-         b0, b1, a1, satk, sat_c, sat_n, m, s0, s1, sa1, hold_tol, sat2_c, sat2_n, cap_w):
+         b0, b1, a1, satk, sat_c, sat_n, m, s0, s1, sa1, hold_tol, sat2_c, sat2_n, cap_w, rel_mode, body_post, det_mode, f32):
     """ptr[c] = [head, tail, licznik_probek]; dqv/dqi: monotoniczna kolejka (sliding max z hold_n+1 próbek)."""
     n, ch = x.shape
     N = dqv.shape[1]
@@ -111,7 +133,7 @@ def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rma
     scv = np.zeros(ch)
     for i in range(n):
         for c in range(ch):
-            v = s0 * x[i, c] + s1 * st[8 + 2 * c] - sa1 * st[9 + 2 * c]
+            v = _r32(s0 * x[i, c] + s1 * st[8 + 2 * c] - sa1 * st[9 + 2 * c], f32)
             st[8 + 2 * c] = x[i, c]
             st[9 + 2 * c] = v
             scv[c] = abs(v)
@@ -131,12 +153,31 @@ def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rma
                 pk = scv[d]
             # obwiednia: atak tylko gdy |sc| > env (i restart hold), potem hold, potem release env *= a_rel
             env = st[d]
+            if det_mode == 2:
+                # dwustopniowo: P = peak-hold (natychmiast w górę, hold, potem P = |sc|), env = jednobiegunowe wygładzenie P
+                P = st[12 + d]
+                if pk >= P * hold_tol:
+                    P = pk
+                    ptr[d, 0] = hold_n
+                elif ptr[d, 0] > 0:
+                    ptr[d, 0] -= 1
+                else:
+                    P = pk
+                st[12 + d] = P
+                if P > env:
+                    env = P + a_att * (env - P)
+                else:
+                    env = P + a_rel * (env - P)
+                st[d] = env
+                continue
             if pk >= env * hold_tol:
                 if pk > env:
-                    env = pk + a_att * (env - pk)
+                    env = _r32(pk + a_att * (env - pk), f32)
                 ptr[d, 0] = hold_n
             elif ptr[d, 0] > 0:
                 ptr[d, 0] -= 1
+            elif rel_mode == 1:
+                env = _r32(pk + a_rel * (env - pk), f32)   # release w stronę bieżącego |sc| (zmierzone: krok zależy od |x|)
             else:
                 env = env * a_rel
             st[d] = env
@@ -153,10 +194,12 @@ def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rma
             g = gain_db - rmax + U
             gr[i, c] = g
             xs = x[i, c]
-            ys = b0 * xs + b1 * st[4 + 2 * c] - a1 * st[5 + 2 * c]
-            st[4 + 2 * c] = xs
+            gl = 10.0 ** (g / 20.0)
+            xin = xs * gl if body_post else xs
+            ys = b0 * xin + b1 * st[4 + 2 * c] - a1 * st[5 + 2 * c]
+            st[4 + 2 * c] = xin
             st[5 + 2 * c] = ys
-            y = _sat(ys * 10.0 ** (g / 20.0), satk, sat_c, sat_n)
+            y = _sat(ys if body_post else ys * gl, satk, sat_c, sat_n)
             if sat2_n > 0.0:
                 y = _sat(y, 2, sat2_c, sat2_n)
             out[i, c] = m * y + (1.0 - m) * xs
@@ -188,12 +231,15 @@ class JSTModel:
         s = min(max(p.slay, 0.0), 100.0)
         R = p.r_per_pct * s
         k = p.k_const
-        shelf = _shelf_coefs(p.shelf, p.shelf_fc, 10.0 ** (p.body_db / 20.0), p.fs)
-        scs = _shelf_coefs("blt", p.sc_fc, 10.0 ** (p.sc_db / 20.0), p.fs)
+        if p.use_body_coef and abs(p.body_db - p.body_coef_at) < 1e-9:
+            shelf = np.array([p.body_b0, p.body_b1, p.body_a1])
+        else:
+            shelf = _shelf_coefs(p.shelf, p.shelf_fc, 10.0 ** (p.body_db / 20.0), p.fs)
+        scs = _shelf_coefs(p.sc_kind, p.sc_fc, 10.0 ** (p.sc_db / 20.0), p.fs)
         args = (LINKS[p.link], _coef(p.attack_ms, p.fs), _coef(p.release_ms, p.fs),
-                float(round(p.hold_ms * 1e-3 * p.fs)), p.gain_db, p.rmax_db, p.tu_db, R, k,
+                float(p.hold_samples if p.hold_samples >= 0 else round(p.hold_ms * 1e-3 * p.fs)), p.gain_db, p.rmax_db, p.tu_db, R, k,
                 p.knee_db, shelf[0], shelf[1], shelf[2], SATS[p.sat], p.sat_c, p.sat_n,
-                p.mix / 100.0, scs[0], scs[1], scs[2], 10.0 ** (-p.hold_tol_db / 20.0), p.sat2_c, p.sat2_n, p.cap_w)
+                p.mix / 100.0, scs[0], scs[1], scs[2], 10.0 ** (-p.hold_tol_db / 20.0), p.sat2_c, p.sat2_n, p.cap_w, p.rel_mode, p.body_post, p.det_mode, p.f32_det)
         out = np.empty_like(x)
         gr = np.empty_like(x)
         bs = block_size if block_size > 0 else x.shape[0]
