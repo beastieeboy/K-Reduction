@@ -16,11 +16,13 @@ jobs:
         run: |
           cmake -S plugin -B plugin/build -G Xcode -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
           cmake --build plugin/build --config Release --target KReduction_VST3 KReduction_AU KRedTester -- -quiet
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
       - name: Null test C++ (default preset, C++ vs model v9)
         continue-on-error: true   # na macos-15 libm/numba mogą dawać różnice ostatniego bitu; nie blokuje paczki
         run: |
-          python3 -m pip install --quiet numpy scipy soundfile numba
-          python3 - <<'PY'
+          python -m pip install --quiet numpy scipy soundfile numba
+          python - <<'PY'
           import json, subprocess, sys, tempfile, os, numpy as np, soundfile as sf
           sys.path.insert(0, '.')
           from nulltest.fixtures import FixtureGenerator
