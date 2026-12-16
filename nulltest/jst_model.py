@@ -61,6 +61,8 @@ class JSTParams:
     body_b1: float = -0.95873091
     body_a1: float = -0.95048297
     use_body_coef: bool = False
+    body_kind: str = ""            # "f2x2": 2 sekcje f2 po body_db/2 przy body_fc
+    body_fc: float = 320.0
     body_bq: tuple = ()             # biquad body (b0,b1,b2,a1,a2) zidentyfikowany przy body -3,5 (reszta -144 dB)
     rel_mode: int = 1
     f32_det: bool = False          # arytmetyka detektora w float32
@@ -88,6 +90,11 @@ class JSTParams:
 
 def _shelf_coefs(kind: str, fc: float, g: float, fs: float):
     """[b0, b1, a1] dla y = b0 x + b1 x1 - a1 y1."""
+    if kind == "f2":  # półka symetryczna, prewarp w środku: H(s)=(s+w0*sqrt(g))/(s+w0/sqrt(g)); zmierzone: sc 2x(120 Hz,-3 dB), body 2x(320 Hz, body/2)
+        K = math.tan(math.pi * fc / fs)
+        r = math.sqrt(g)
+        d = 1.0 + K / r
+        return np.array([(1.0 + r * K) / d, (r * K - 1.0) / d, (K / r - 1.0) / d])
     if kind == "sym":  # symetryczna wokół fc: biegun fc/sqrt(g), zero fc*sqrt(g) (zmierzone: fc ruchome z body)
         return _shelf_coefs("blt", min(fc / math.sqrt(g), 0.49 * fs), g, fs)
     if kind == "lp":  # y = x + (g-1) * LP1(x), LP1: lp = (1-p) x + p lp
@@ -226,6 +233,13 @@ def _coef(ms, fs):
     return 0.0 if ms <= 0 else math.exp(-1.0 / (ms * 1e-3 * fs))
 
 
+def _body_f2x2(p):
+    if abs(p.body_db) < 1e-12:
+        return np.array([1.0, 0.0, 0.0, 0.0, 0.0])
+    c = _shelf_coefs("f2", p.body_fc, 10.0 ** (p.body_db / 40.0), p.fs)
+    return np.array([c[0] * c[0], 2.0 * c[0] * c[1], c[1] * c[1], 2.0 * c[2], c[2] * c[2]])
+
+
 class JSTModel:
     def __init__(self, p: JSTParams):
         self.p = p
@@ -252,7 +266,9 @@ class JSTModel:
             shelf = np.array([p.body_b0, p.body_b1, p.body_a1])
         else:
             shelf = _shelf_coefs(p.shelf, p.shelf_fc, 10.0 ** (p.body_db / 20.0), p.fs)
-        if p.sc_kind == "blt2":
+        if p.sc_kind == "f2x2":
+            scs = _shelf_coefs("f2", p.sc_fc, 10.0 ** (p.sc_db / 40.0), p.fs)
+        elif p.sc_kind == "blt2":
             scs = _shelf_coefs("blt", p.sc_fc, 10.0 ** (p.sc_db / 40.0), p.fs)   # dwie sekcje po sc_db/2
         elif p.sc_kind == "zp":
             scs = np.array([1.0, -p.sc_zero, -p.sc_pole])   # sc = (1 - z q^-1)/(1 - p q^-1), wzmocnienie HF ~1
@@ -261,7 +277,7 @@ class JSTModel:
         args = (LINKS[p.link], _coef(p.attack_ms, p.fs), _coef(p.release_ms, p.fs),
                 float(p.hold_samples if p.hold_samples >= 0 else round(p.hold_ms * 1e-3 * p.fs)), p.gain_db, p.rmax_db, p.tu_db, R, k,
                 p.knee_db, shelf[0], shelf[1], shelf[2], SATS[p.sat], p.sat_c, p.sat_n,
-                p.mix / 100.0, scs[0], scs[1], scs[2], 10.0 ** (-p.hold_tol_db / 20.0), p.sat2_c, p.sat2_n, p.cap_w, p.rel_mode, p.body_post, p.det_mode, p.f32_det, np.array(p.body_bq if (p.use_body_coef and len(p.body_bq) == 5 and abs(p.body_db - p.body_coef_at) < 1e-9) else [0.0] * 5, dtype=np.float64), p.sc_kind == "blt2")
+                p.mix / 100.0, scs[0], scs[1], scs[2], 10.0 ** (-p.hold_tol_db / 20.0), p.sat2_c, p.sat2_n, p.cap_w, p.rel_mode, p.body_post, p.det_mode, p.f32_det, (_body_f2x2(p) if p.body_kind == "f2x2" else np.array(p.body_bq if (p.use_body_coef and len(p.body_bq) == 5 and abs(p.body_db - p.body_coef_at) < 1e-9) else [0.0] * 5, dtype=np.float64)), p.sc_kind in ("blt2", "f2x2"))
         out = np.empty_like(x)
         gr = np.empty_like(x)
         bs = block_size if block_size > 0 else x.shape[0]
