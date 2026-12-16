@@ -18,7 +18,7 @@ jobs:
           cmake --build plugin/build --config Release --target KReduction_VST3 KReduction_AU KRedTester -- -quiet
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - name: Null test C++ (default preset, C++ vs model v9)
+      - name: Null test C++ (default preset, C++ vs model v10)
         continue-on-error: true   # na macos-15 libm/numba mogą dawać różnice ostatniego bitu; nie blokuje paczki
         run: |
           python -m pip install --quiet numpy scipy soundfile numba
@@ -27,7 +27,7 @@ jobs:
           sys.path.insert(0, '.')
           from nulltest.fixtures import FixtureGenerator
           from nulltest.jst_model import JSTParams, render
-          p = JSTParams.from_dict(json.load(open('harness/params_default_v9.json')))
+          p = JSTParams.from_dict(json.load(open('harness/params_default_v10.json')))
           cli = 'plugin/build/KRedTester_artefacts/Release/KRedTester'
           d = tempfile.mkdtemp(); bad = 0; worst = -999.0
           for f in FixtureGenerator(48000).generate():

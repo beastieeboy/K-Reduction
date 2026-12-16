@@ -39,7 +39,6 @@ public:
     // stałe wewnętrzne (zmierzone)
     static constexpr double rmaxDb    = 30.0;
     static constexpr double tuDb      = 0.0;
-    static constexpr double slayK     = 0.08;
     static constexpr double attackMs  = 0.16905000420255203;
     static constexpr double releaseMs = 28.003487187606037;
     static constexpr double holdSec   = 630.0 / 48000.0;
@@ -62,7 +61,26 @@ public:
 
     void reset()
     {
-        for (auto& c : ch) c = {};
+        for (auto& c : ch) { c = {}; c.env = slayA (std::clamp (cur.slay, 0.0, 100.0)); }   // stan po ciszy: env = |0 + a|
+    }
+
+    // a(slay): tabela zmierzona (harness/slay_a_table.json), y = ln(a + e^-8) liniowo w slay (jak np.interp)
+    static double slayA (double s)
+    {
+        static constexpr double S[] = { 0.0, 2.0, 3.0, 5.0, 7.5, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0, 70.0, 75.0, 80.0, 85.0, 90.0, 95.0, 97.0, 98.0, 99.0, 99.5, 99.9, 100.0 };
+        static constexpr double Y[] = { 0.0003354063728956624, -0.15984322911966856, -0.23991105142688782, -0.40010082231166594, -0.6002822503669846, -0.8004674003216549, -1.2008513316868663, -1.6012467294452488, -2.0016701497308813, -2.4021392444273544, -2.802630123424798, -3.203168251142119, -3.6037869937859672, -4.004537825784726, -4.40548347091295, -4.806859932090657, -5.208592898566688, -5.6110399154488055, -6.014531546325584, -6.421541487153155, -6.827369873938507, -7.237667204734791, -7.6326920069169475, -7.783270350674715, -7.856096006244291, -7.928351796364859, -7.964254271358426, -7.9928636303478084, -8.0 };
+        constexpr int n = (int) (sizeof (S) / sizeof (S[0]));
+        double y;
+        if (s <= S[0]) y = Y[0];
+        else if (s >= S[n - 1]) y = Y[n - 1];
+        else
+        {
+            int j = 0;
+            while (S[j + 1] <= s) ++j;
+            const double slope = (Y[j + 1] - Y[j]) / (S[j + 1] - S[j]);
+            y = slope * (s - S[j]) + Y[j];
+        }
+        return std::exp (y) - std::exp (-8.0);
     }
 
     void setSettings (const Settings& s)
@@ -79,9 +97,8 @@ public:
         if (! cur.moduleOn || cur.mix <= 0.0) { for (int c = 0; c < numCh; ++c) grDb[c] = 0.0; return; }
 
         const double s = std::clamp (cur.slay, 0.0, 100.0);
-        // Slay (zmierzone, slay 10…100): G_lin = 1/(a + env), a = (e^(-k s) - e^(-100 k)) / (1 - e^(-100 k)), k = 0,08
-        double a = std::exp (-slayK * s) - std::exp (-slayK * 100.0);
-        a /= 1.0 - std::exp (-slayK * 100.0);
+        // Slay (zmierzone): offset DC a(slay) dodany do sidechainu przed prostownikiem
+        const double a = slayA (s);
         const double m = cur.mix / 100.0;
 
         for (int c = 0; c < numCh; ++c)
@@ -92,7 +109,7 @@ public:
             st.s1x = x[c]; st.s1y = v;
             double v2 = sc.b0 * v + sc.b1 * st.s2x - sc.a1 * st.s2y;
             st.s2x = v; st.s2y = v2;
-            const double pk = std::abs (v2);
+            const double pk = std::abs (v2 + a);
 
             // obwiednia (link niezależny)
             double env = st.env;
@@ -106,7 +123,7 @@ public:
             st.env = env;
 
             // komputer wzmocnienia
-            double U = (a + env) > 0.0 ? -20.0 * std::log10 (a + env) : rmaxDb;
+            double U = env > 0.0 ? -20.0 * std::log10 (env) : rmaxDb;
             U = std::min (rmaxDb, std::max (0.0, U));
             const double g = cur.gainDb - rmaxDb + U;
             grDb[c] = g;

@@ -30,32 +30,36 @@ def run(x,sc,bq,a,cmpm,tgt,H,hcm=-1,rt=-1):
 c=_shelf_coefs('f2',120.0,10**(-6/40),48000.); bq=_body_f2x2(p0)
 from scipy.signal import lfilter
 def rel(m,y): e=np.sqrt(np.mean((m-y)**2)); return -999 if e==0 else 20*np.log10(e/np.sqrt(np.mean(y**2)))
-F=['04_multitone','05_pink','06_level_steps','03b_static_-20dB','03b_static_-60dB']
+F=['04_multitone','05_pink','06_level_steps','03b_static_-20dB','03b_static_-60dB','02_dc_neg','02_dc_pos']
 @njit(cache=True)
-def run2(x,sc,bq,a,H,km,ka):
+def run3(x,sc,bq,a,H):
     n,ch=x.shape; out=np.zeros_like(x)
     for c in range(ch):
-        env=0.0; cnt=0; x1=x2=y1=y2=0.0
+        env=a; cnt=0; x1=x2=y1=y2=0.0
         for i in range(n):
-            pk=abs(sc[i,c])
-            if pk>env+ka*a:
-                env=pk+AA*(env-pk); cnt=H
-            elif pk+km*a>=env*TOL: cnt=H
+            pk=abs(sc[i,c]+a)
+            if pk>=env*TOL:
+                if pk>env: env=pk+AA*(env-pk)
+                cnt=H
             elif cnt>0: cnt-=1
             else: env=pk+AR*(env-pk)
-            E=a+env
-            U=-20.0*math.log10(E) if E>0 else 30.0
+            U=-20.0*math.log10(env) if env>0 else 30.0
             U=min(30.0,max(0.0,U)); g=10.0**((27.0-30.0+U)/20.0)
             xin=x[i,c]*g
             ys=bq[0]*xin+bq[1]*x1+bq[2]*x2-bq[3]*y1-bq[4]*y2; x2=x1;x1=xin;y2=y1;y1=ys
             out[i,c]=ys/(1.0+(ys/2.0)*(ys/2.0))
     return out
-for s,d in [(99,'slay/s99'),(90,'slay/s90'),(50,'ref3/slay_50'),(25,'ref3/slay_25')]:
-    a=(math.exp(-0.08*s)-math.exp(-8))/(1-math.exp(-8))
-    for km,ka in [(0,0),(1,0),(1,1),(2,0),(2,1)]:
+if __name__=='__main__':
+    rows=[(0,'ref3/slay_0'),(10,'ref3/slay_10'),(25,'ref3/slay_25'),(35,'slay/s35'),(50,'ref3/slay_50'),(75,'slay/s75'),(90,'slay/s90'),(99,'slay/s99'),(100,'ref3/default')]
+    import os
+    K=float(os.environ.get('K','0.08'))
+    for s,d in rows:
+        a=(math.exp(-K*s)-math.exp(-100*K))/(1-math.exp(-100*K))
         r=[]
         for n in F:
-            x=load(FX/f'{n}.wav').astype(np.float32).astype(np.float64); y=load(f'out/{d}/{n}.wav')
+            try: y=load(f'out/{d}/{n}.wav')
+            except Exception: r.append(float('nan')); continue
+            x=load(FX/f'{n}.wav').astype(np.float32).astype(np.float64)
             sc=lfilter([c[0],c[1]],[1,c[2]],lfilter([c[0],c[1]],[1,c[2]],x,axis=0),axis=0)
-            r.append(rel(run2(x,sc,bq,a,630,km,ka).astype(np.float32).astype(np.float64),y))
-        print(f'slay {s:3d} restart |sc|+{km}a>=env, atak |sc|>env+{ka}a: '+' '.join(f'{v:7.1f}' for v in r),flush=True)
+            r.append(rel(run3(x,sc,bq,a,630).astype(np.float32).astype(np.float64),y))
+        print(f'slay {s:3d} |sc+a|: '+' '.join(f'{v:7.1f}' for v in r),flush=True)

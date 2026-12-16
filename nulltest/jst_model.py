@@ -137,7 +137,7 @@ def _sat(y, kind, c, n):
 
 
 @njit(cache=True)
-def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rmax, tu, R, k, knee,
+def _run(x, out, gr, st, dqv, dqi, ptr, sca, link, a_att, a_rel, hold_n, gain_db, rmax, tu, R, k, knee,
          b0, b1, a1, satk, sat_c, sat_n, m, s0, s1, sa1, hold_tol, sat2_c, sat2_n, cap_w, rel_mode, body_post, det_mode, f32, bq, sc2):
     """ptr[c] = [head, tail, licznik_probek]; dqv/dqi: monotoniczna kolejka (sliding max z hold_n+1 próbek)."""
     n, ch = x.shape
@@ -155,7 +155,7 @@ def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rma
                 st[o2] = v
                 st[o2 + 1] = v2
                 v = v2
-            scv[c] = abs(v)
+            scv[c] = abs(v + sca)
         nd = 1 if link != 0 else ch
         for d in range(nd):
             if link == 1:
@@ -236,6 +236,21 @@ def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rma
             out[i, c] = m * y + (1.0 - m) * xs
 
 
+_SLAY_TAB = None
+
+
+def slay_a(s):
+    """Offset sidechainu a(slay): tabela zmierzona (harness/slay_a_table.json), y = ln(a + e^-8) liniowo w s."""
+    global _SLAY_TAB
+    if _SLAY_TAB is None:
+        import json
+        from pathlib import Path
+        t = json.load(open(Path(__file__).resolve().parent.parent / "harness" / "slay_a_table.json"))
+        _SLAY_TAB = (np.array(t["s"]), np.array(t["y"]))
+    S, Y = _SLAY_TAB
+    return float(math.exp(np.interp(min(max(s, 0.0), 100.0), S, Y)) - math.exp(-8.0))
+
+
 def _coef(ms, fs):
     return 0.0 if ms <= 0 else math.exp(-1.0 / (ms * 1e-3 * fs))
 
@@ -254,6 +269,7 @@ class JSTModel:
 
     def reset(self):
         self.st = np.zeros(32)
+        self._init = False
         N = int(round(self.p.hold_ms * 1e-3 * self.p.fs)) + 2
         self.dqv = np.zeros((2, N))
         self.dqi = np.zeros((2, N), dtype=np.int64)
@@ -268,7 +284,12 @@ class JSTModel:
             return (x.copy(), np.zeros_like(x)) if return_gr else x.copy()
         s = min(max(p.slay, 0.0), 100.0)
         R = p.r_per_pct * s
-        if p.slay_law == 1:
+        sca = 0.0
+        if p.slay_law == 2:
+            # zmierzone: Slay dodaje offset DC a do sidechainu przed prostownikiem, G = 1/env(|sc + a|)
+            sca = slay_a(s)
+            R = -1.0
+        elif p.slay_law == 1:
             a = math.exp(-p.slay_k * s) - math.exp(-p.slay_k * 100.0)
             if p.slay_norm:
                 a /= 1.0 - math.exp(-p.slay_k * 100.0)
@@ -295,7 +316,10 @@ class JSTModel:
         bs = block_size if block_size > 0 else x.shape[0]
         for a in range(0, x.shape[0], bs):
             e = min(a + bs, x.shape[0])
-            _run(x[a:e], out[a:e], gr[a:e], self.st, self.dqv, self.dqi, self.ptr, *args)
+            if not self._init:
+                self.st[0] = self.st[1] = sca   # stan po ciszy (pre-roll): env = |0 + a|
+                self._init = True
+            _run(x[a:e], out[a:e], gr[a:e], self.st, self.dqv, self.dqi, self.ptr, sca, *args)
         return (out, gr) if return_gr else out
 
 

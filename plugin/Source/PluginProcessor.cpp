@@ -19,6 +19,12 @@ bool KReductionProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 
 void KReductionProcessor::prepareToPlay (double sr, int)
 {
+    {
+        kred::Settings s0;
+        s0.gainDb = pGain->load(); s0.bodyDb = pBody->load(); s0.slay = pSlay->load();
+        s0.mix = pMix->load(); s0.inputDb = pInput->load(); s0.moduleOn = pOn->load() > 0.5f;
+        dsp.setSettings (s0);   // reset() w prepare ustawia env = a(slay) z bieżących ustawień
+    }
     dsp.prepare (sr);
     for (auto* s : { &sGain, &sMix, &sInput, &sSlay }) s->reset (sr, 0.05);
     sBody.reset (sr, 0.05);
