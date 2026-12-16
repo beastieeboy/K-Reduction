@@ -65,6 +65,9 @@ class JSTParams:
     body_fc: float = 320.0
     body_bq: tuple = ()             # biquad body (b0,b1,b2,a1,a2) zidentyfikowany przy body -3,5 (reszta -144 dB)
     rel_mode: int = 1
+    slay_law: int = 0              # 1: G = 1/(a + env), a = e^(-slay_k*slay) - e^(-100*slay_k)
+    slay_k: float = 0.08
+    slay_norm: bool = False
     f32_det: bool = False          # arytmetyka detektora w float32
     det_mode: int = 1              # 1: env z hold; 2: peak-hold P + wygładzenie
     body_post: bool = False        # True: body po wzmocnieniu GR (x*g -> body -> sat)
@@ -200,7 +203,11 @@ def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rma
         for c in range(ch):
             env = st[0 if link != 0 else c]
             L = 20.0 * math.log10(env) if env > 1e-30 else -600.0
-            if R <= 0.0:
+            if R < -0.5:
+                # zmierzone (slay 10…100): G_lin = 1/(a + env), a = e^(-0,08 slay) - e^(-8); U w [0, rmax]
+                U = -20.0 * math.log10(-R - 1.0 + env) if (-R - 1.0 + env) > 0.0 else rmax
+                U = min(rmax, max(0.0, U))
+            elif R <= 0.0:
                 U = 0.0                    # slay = 0: brak kompresji (zmierzone: płaskie gain_db - R_max)
             else:
                 b = k * (tu - L)
@@ -261,6 +268,11 @@ class JSTModel:
             return (x.copy(), np.zeros_like(x)) if return_gr else x.copy()
         s = min(max(p.slay, 0.0), 100.0)
         R = p.r_per_pct * s
+        if p.slay_law == 1:
+            a = math.exp(-p.slay_k * s) - math.exp(-p.slay_k * 100.0)
+            if p.slay_norm:
+                a /= 1.0 - math.exp(-p.slay_k * 100.0)
+            R = -(a + 1.0)
         k = p.k_const
         if p.use_body_coef and abs(p.body_db - p.body_coef_at) < 1e-9:
             shelf = np.array([p.body_b0, p.body_b1, p.body_a1])
