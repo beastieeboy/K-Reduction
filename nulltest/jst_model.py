@@ -240,15 +240,15 @@ _SLAY_TAB = None
 
 
 def slay_a(s):
-    """Offset sidechainu a(slay): tabela zmierzona (harness/slay_a_table.json), y = ln(a + e^-8) liniowo w s."""
+    """Offset sidechainu a(slay): tabela zmierzona DC-sondą (harness/slay_a_table.json), y = ln(a + B) liniowo w s."""
     global _SLAY_TAB
     if _SLAY_TAB is None:
         import json
         from pathlib import Path
         t = json.load(open(Path(__file__).resolve().parent.parent / "harness" / "slay_a_table.json"))
-        _SLAY_TAB = (np.array(t["s"]), np.array(t["y"]))
-    S, Y = _SLAY_TAB
-    return float(math.exp(np.interp(min(max(s, 0.0), 100.0), S, Y)) - math.exp(-8.0))
+        _SLAY_TAB = (np.array(t["s"], dtype=float), np.array(t["y"]), float(t.get("B", math.exp(-8.0))))
+    S, Y, B = _SLAY_TAB
+    return max(0.0, float(math.exp(np.interp(min(max(s, 0.0), 100.0), S, Y)) - B))
 
 
 def _coef(ms, fs):
@@ -318,6 +318,8 @@ class JSTModel:
             e = min(a + bs, x.shape[0])
             if not self._init:
                 self.st[0] = self.st[1] = sca   # stan po ciszy (pre-roll): env = |0 + a|
+                if sca > 0.0:
+                    self.ptr[:, 0] = int(args[3])   # po ciszy hold restartuje się na |0 + a| = env
                 self._init = True
             _run(x[a:e], out[a:e], gr[a:e], self.st, self.dqv, self.dqi, self.ptr, sca, *args)
         return (out, gr) if return_gr else out

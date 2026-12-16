@@ -6,4 +6,4 @@ Budowa (Mac, arm64): `cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release
 Tester offline: `plugin/build/KRedTester_artefacts/Release/KRedTester in.wav out.wav [gain body slay mix]`, `--snapshot ui.png`.
 
 Null C++ vs JST (64 fixture'y): preset domyślny 25 bit-exact, mediana -146 dB; gain 0/12/36, body 0/-10, mix 50 tak samo.
-Slay: offset DC a(slay) dodany do sidechainu przed prostownikiem, |sc + a| (tabela z 28 renderów JST, harness/slay_a_table.json). Slay 10/25/50: pink -71…-77 dB, multitone -79…-84 dB.
+Slay: offset DC a(slay) dodany do sidechainu przed prostownikiem, |sc + a| (a zmierzone DC-sondą JST co 1%, harness/slay_a_table.json). Realne nagrania (wokal, sekcja, perkusja, kontrabas, werbel) przy slay 100/50/25: -126…-146 dB.
