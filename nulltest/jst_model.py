@@ -128,7 +128,7 @@ def _sat(y, kind, c, n):
 
 @njit(cache=True)
 def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rmax, tu, R, k, knee,
-         b0, b1, a1, satk, sat_c, sat_n, m, s0, s1, sa1, hold_tol, sat2_c, sat2_n, cap_w, rel_mode, body_post, det_mode, f32, bq):
+         b0, b1, a1, satk, sat_c, sat_n, m, s0, s1, sa1, hold_tol, sat2_c, sat2_n, cap_w, rel_mode, body_post, det_mode, f32, bq, sc2):
     """ptr[c] = [head, tail, licznik_probek]; dqv/dqi: monotoniczna kolejka (sliding max z hold_n+1 próbek)."""
     n, ch = x.shape
     N = dqv.shape[1]
@@ -139,6 +139,12 @@ def _run(x, out, gr, st, dqv, dqi, ptr, link, a_att, a_rel, hold_n, gain_db, rma
             v = _r32(s0 * x[i, c] + s1 * st[8 + 2 * c] - sa1 * st[9 + 2 * c], f32)
             st[8 + 2 * c] = x[i, c]
             st[9 + 2 * c] = v
+            if sc2:   # druga identyczna sekcja półki (kaskada)
+                o2 = 24 + 2 * c
+                v2 = _r32(s0 * v + s1 * st[o2] - sa1 * st[o2 + 1], f32)
+                st[o2] = v
+                st[o2 + 1] = v2
+                v = v2
             scv[c] = abs(v)
         nd = 1 if link != 0 else ch
         for d in range(nd):
@@ -226,7 +232,7 @@ class JSTModel:
         self.reset()
 
     def reset(self):
-        self.st = np.zeros(24)
+        self.st = np.zeros(32)
         N = int(round(self.p.hold_ms * 1e-3 * self.p.fs)) + 2
         self.dqv = np.zeros((2, N))
         self.dqi = np.zeros((2, N), dtype=np.int64)
@@ -246,14 +252,16 @@ class JSTModel:
             shelf = np.array([p.body_b0, p.body_b1, p.body_a1])
         else:
             shelf = _shelf_coefs(p.shelf, p.shelf_fc, 10.0 ** (p.body_db / 20.0), p.fs)
-        if p.sc_kind == "zp":
+        if p.sc_kind == "blt2":
+            scs = _shelf_coefs("blt", p.sc_fc, 10.0 ** (p.sc_db / 40.0), p.fs)   # dwie sekcje po sc_db/2
+        elif p.sc_kind == "zp":
             scs = np.array([1.0, -p.sc_zero, -p.sc_pole])   # sc = (1 - z q^-1)/(1 - p q^-1), wzmocnienie HF ~1
         else:
             scs = _shelf_coefs(p.sc_kind, p.sc_fc, 10.0 ** (p.sc_db / 20.0), p.fs)
         args = (LINKS[p.link], _coef(p.attack_ms, p.fs), _coef(p.release_ms, p.fs),
                 float(p.hold_samples if p.hold_samples >= 0 else round(p.hold_ms * 1e-3 * p.fs)), p.gain_db, p.rmax_db, p.tu_db, R, k,
                 p.knee_db, shelf[0], shelf[1], shelf[2], SATS[p.sat], p.sat_c, p.sat_n,
-                p.mix / 100.0, scs[0], scs[1], scs[2], 10.0 ** (-p.hold_tol_db / 20.0), p.sat2_c, p.sat2_n, p.cap_w, p.rel_mode, p.body_post, p.det_mode, p.f32_det, np.array(p.body_bq if (p.use_body_coef and len(p.body_bq) == 5 and abs(p.body_db - p.body_coef_at) < 1e-9) else [0.0] * 5, dtype=np.float64))
+                p.mix / 100.0, scs[0], scs[1], scs[2], 10.0 ** (-p.hold_tol_db / 20.0), p.sat2_c, p.sat2_n, p.cap_w, p.rel_mode, p.body_post, p.det_mode, p.f32_det, np.array(p.body_bq if (p.use_body_coef and len(p.body_bq) == 5 and abs(p.body_db - p.body_coef_at) < 1e-9) else [0.0] * 5, dtype=np.float64), p.sc_kind == "blt2")
         out = np.empty_like(x)
         gr = np.empty_like(x)
         bs = block_size if block_size > 0 else x.shape[0]
