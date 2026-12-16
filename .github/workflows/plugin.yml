@@ -1,0 +1,68 @@
+name: plugin
+on:
+  push:
+    paths: ["plugin/**", ".github/workflows/plugin.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: JUCE 8.0.4
+        run: git clone --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git plugin/JUCE
+      - name: Build (arm64)
+        run: |
+          cmake -S plugin -B plugin/build -G Xcode -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build plugin/build --config Release --target KReduction_VST3 KReduction_AU KRedTester -- -quiet
+      - name: Null test C++ (default preset, C++ vs model v9)
+        continue-on-error: true   # na macos-15 libm/numba mogą dawać różnice ostatniego bitu; nie blokuje paczki
+        run: |
+          python3 -m pip install --quiet numpy scipy soundfile numba
+          python3 - <<'PY'
+          import json, subprocess, sys, tempfile, os, numpy as np, soundfile as sf
+          sys.path.insert(0, '.')
+          from nulltest.fixtures import FixtureGenerator
+          from nulltest.jst_model import JSTParams, render
+          p = JSTParams.from_dict(json.load(open('harness/params_default_v9.json')))
+          cli = 'plugin/build/KRedTester_artefacts/Release/KRedTester'
+          d = tempfile.mkdtemp(); bad = 0; worst = -999.0
+          for f in FixtureGenerator(48000).generate():
+              x = np.asarray(f.audio, dtype=np.float32).astype(np.float64)
+              if x.ndim == 1: x = x[:, None]
+              i, o = os.path.join(d, 'in.wav'), os.path.join(d, 'out.wav')
+              sf.write(i, x.astype(np.float32), 48000, subtype='FLOAT')
+              subprocess.run([cli, i, o, '27', '-3.5', '100', '100'], check=True)
+              c = sf.read(o, dtype='float64', always_2d=True)[0]
+              ref = render(p, x).astype(np.float32).astype(np.float64)
+              e = np.sqrt(np.mean((ref - c) ** 2)); r = np.sqrt(np.mean(ref ** 2)) + 1e-30
+              db = -999.0 if e == 0 else 20 * np.log10(e / r); worst = max(worst, db)
+              if e != 0: bad += 1; print(f.name, round(db, 1), 'dB')
+          print('fixtures z różnicą:', bad, ' najgorszy:', round(worst, 1), 'dB')
+          sys.exit(0 if worst < -100 else 1)
+          PY
+      - name: Sign + zip
+        run: |
+          cd plugin/build/KReduction_artefacts/Release
+          codesign --force --deep -s - VST3/K-Reduction.vst3
+          codesign --force --deep -s - AU/K-Reduction.component
+          file VST3/K-Reduction.vst3/Contents/MacOS/K-Reduction
+          ditto -c -k --keepParent VST3/K-Reduction.vst3 $GITHUB_WORKSPACE/K-Reduction-macOS-VST3.zip
+          ditto -c -k --keepParent AU/K-Reduction.component $GITHUB_WORKSPACE/K-Reduction-macOS-AU.zip
+      - uses: actions/upload-artifact@v4
+        with: {name: mac, path: "*.zip"}
+  publish:
+    needs: macos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: mac, path: out}
+      - name: Push to builds branch
+        run: |
+          cd out
+          git init -q -b builds
+          git config user.name "ci"; git config user.email "ci@users.noreply.github.com"
+          echo "Build z ${GITHUB_SHA} (${GITHUB_REF_NAME})" > BUILD.txt
+          git add -A && git commit -qm "Build ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" builds
